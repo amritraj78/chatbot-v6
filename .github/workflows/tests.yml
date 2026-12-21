@@ -1,0 +1,66 @@
+name: Continuous Integration & Automated Tests
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  test:
+    name: Run Python Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile, bash syntax, & Python 3.12 typing-annotation check
+        run: |
+          bash -n manage.sh
+          python -m compileall -q nexichat tests config.py generate_session.py
+          python -c '
+          import ast, pathlib
+          for p in sorted(pathlib.Path("nexichat").rglob("*.py")):
+              src = p.read_text(encoding="utf-8")
+              tree = ast.parse(src, filename=str(p))
+              imported = set()
+              for node in tree.body:
+                  if isinstance(node, ast.ImportFrom) and node.module == "typing":
+                      imported.update(a.asname or a.name for a in node.names)
+              for node in ast.walk(tree):
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                      anns = [a.annotation for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+                      if node.args.vararg: anns.append(node.args.vararg.annotation)
+                      if node.args.kwarg: anns.append(node.args.kwarg.annotation)
+                      anns.append(node.returns)
+                      for ann in anns:
+                          if ann is None: continue
+                          for sub in ast.walk(ann):
+                              if isinstance(sub, ast.Name) and sub.id in {"Set","List","Dict","Tuple","Optional","Any","Union","Callable","Awaitable"} and sub.id not in imported:
+                                  raise AssertionError(f"Missing typing import {sub.id} in {p}:{sub.lineno}")
+          print("AST typing-annotation parity OK")
+          '
+
+      - name: Discover and run unit tests
+        env:
+          BOT_TOKEN: "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+          OWNER_ID: "5423666218"
+          API_ID: "1234567"
+          API_HASH: "0123456789abcdef0123456789abcdef"
+        run: |
+          python -m unittest discover tests -v
